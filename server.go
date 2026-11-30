@@ -139,12 +139,6 @@ func (s *Server) Serve(ctx context.Context, rw RpcReadWriter) error {
 	return err
 }
 
-type unaryRpcArgs struct {
-	info *serviceInfo
-	md   *grpc.MethodDesc
-	rpc  *goatorepo.Rpc
-}
-
 type streamHandler struct {
 	ch     chan *goatorepo.Rpc
 	done   chan struct{}
@@ -164,22 +158,20 @@ type handler struct {
 	mu      sync.Mutex // protects streams
 	streams map[uint64]streamHandler
 
-	writeChan    chan *goatorepo.Rpc
-	unaryRpcChan chan unaryRpcArgs
+	writeChan chan *goatorepo.Rpc
 }
 
 func newHandler(ctx context.Context, srv *Server, rw RpcReadWriter) *handler {
 	ctx, cancel := context.WithCancelCause(ctx)
 
 	return &handler{
-		ctx:          ctx,
-		cancel:       cancel,
-		srv:          srv,
-		rw:           rw,
-		codec:        encoding.GetCodecV2(proto.Name),
-		streams:      map[uint64]streamHandler{},
-		writeChan:    make(chan *goatorepo.Rpc),
-		unaryRpcChan: make(chan unaryRpcArgs),
+		ctx:       ctx,
+		cancel:    cancel,
+		srv:       srv,
+		rw:        rw,
+		codec:     encoding.GetCodecV2(proto.Name),
+		streams:   map[uint64]streamHandler{},
+		writeChan: make(chan *goatorepo.Rpc),
 	}
 }
 
@@ -212,25 +204,8 @@ func (h *handler) serve(clientCtx context.Context) error {
 		}
 	}()
 
-	const numRpcWorkers = 8
-
-	for i := 0; i < numRpcWorkers; i++ {
-		go func() {
-			for {
-				select {
-				case args := <-h.unaryRpcChan:
-					resp := h.processUnaryRpc(clientCtx, args.info, args.md, args.rpc)
-					select {
-					case h.writeChan <- resp:
-					case <-ctx.Done():
-						return
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-	}
+	const maxConcurrentUnaryRPCs = 8
+	unarySlots := make(chan struct{}, maxConcurrentUnaryRPCs)
 
 	for {
 		rpc, err := h.rw.Read(ctx)
@@ -263,10 +238,19 @@ func (h *handler) serve(clientCtx context.Context) error {
 		}
 		if md, ok := si.methods[method]; ok {
 			select {
-			case h.unaryRpcChan <- unaryRpcArgs{si, md, rpc}:
-			case <-h.ctx.Done():
-				return h.ctx.Err()
+			case unarySlots <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
 			}
+			go func() {
+				defer func() { <-unarySlots }()
+
+				resp := h.processUnaryRpc(clientCtx, si, md, rpc)
+				select {
+				case h.writeChan <- resp:
+				case <-ctx.Done():
+				}
+			}()
 			continue
 		}
 		if sd, ok := si.streams[method]; ok {

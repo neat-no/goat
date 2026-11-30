@@ -163,13 +163,54 @@ func TestUnary(t *testing.T) {
 	})
 }
 
+func TestServerLimitsConcurrentUnaryRPCs(t *testing.T) {
+	const limit = 8
+	finish := make(chan struct{})
+	service := &blockingUnaryServer{started: make(chan struct{}, limit+1), finish: finish}
+	srv := NewServer("s0")
+	testproto.RegisterTestServiceServer(srv, service)
+
+	conn := testutil.NewTestConn()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		srv.Serve(context.Background(), conn)
+	}()
+	t.Cleanup(func() {
+		srv.Stop()
+		close(finish)
+		waitTimeout(t, serveDone)
+	})
+
+	method := "/" + testproto.TestService_ServiceDesc.ServiceName + "/Unary"
+	for id := uint64(1); id <= limit+1; id++ {
+		rpc := wrapRpc(id, method, &testproto.Msg{}, "c0", "s0")
+		select {
+		case conn.ReadChan <- testutil.ReadReturn{Rpc: rpc}:
+		case <-time.After(time.Second):
+			t.Fatalf("server did not read request %d", id)
+		}
+	}
+	for i := 0; i < limit; i++ {
+		waitTimeout(t, service.started)
+	}
+	select {
+	case <-service.started:
+		t.Fatal("ninth unary RPC started before a slot was free")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	finish <- struct{}{}
+	waitTimeout(t, service.started)
+}
+
 func TestServerShutdownWithUnaryRPCInFlight(t *testing.T) {
 	baseline := goleak.IgnoreCurrent()
 	defer goleak.VerifyNone(t, baseline)
 
 	request, finish := context.WithCancel(context.Background())
 	defer finish()
-	service := &blockingUnaryServer{started: make(chan struct{}), finish: request.Done()}
+	service := &blockingUnaryServer{started: make(chan struct{}, 1), finish: request.Done()}
 	srv := NewServer("s0")
 	defer srv.Stop()
 	testproto.RegisterTestServiceServer(srv, service)
@@ -212,7 +253,7 @@ type blockingUnaryServer struct {
 }
 
 func (s *blockingUnaryServer) Unary(context.Context, *testproto.Msg) (*testproto.Msg, error) {
-	close(s.started)
+	s.started <- struct{}{}
 	<-s.finish
 	return &testproto.Msg{}, nil
 }
