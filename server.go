@@ -212,9 +212,6 @@ func (h *handler) serve(clientCtx context.Context) error {
 		}
 	}()
 
-	unaryRpcCtx, unaryRpcCtxCancel := context.WithCancel(ctx)
-	defer unaryRpcCtxCancel()
-
 	const numRpcWorkers = 8
 
 	for i := 0; i < numRpcWorkers; i++ {
@@ -222,8 +219,13 @@ func (h *handler) serve(clientCtx context.Context) error {
 			for {
 				select {
 				case args := <-h.unaryRpcChan:
-					h.writeChan <- h.processUnaryRpc(clientCtx, args.info, args.md, args.rpc)
-				case <-unaryRpcCtx.Done():
+					resp := h.processUnaryRpc(clientCtx, args.info, args.md, args.rpc)
+					select {
+					case h.writeChan <- resp:
+					case <-ctx.Done():
+						return
+					}
+				case <-ctx.Done():
 					return
 				}
 			}

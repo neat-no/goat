@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/protobuf/proto"
@@ -160,6 +161,60 @@ func TestUnary(t *testing.T) {
 			t.Fatal("timeout on writeChan")
 		}
 	})
+}
+
+func TestServerShutdownWithUnaryRPCInFlight(t *testing.T) {
+	baseline := goleak.IgnoreCurrent()
+	defer goleak.VerifyNone(t, baseline)
+
+	request, finish := context.WithCancel(context.Background())
+	defer finish()
+	service := &blockingUnaryServer{started: make(chan struct{}), finish: request.Done()}
+	srv := NewServer("s0")
+	defer srv.Stop()
+	testproto.RegisterTestServiceServer(srv, service)
+
+	conn := testutil.NewTestConn()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.Serve(context.Background(), conn)
+	}()
+
+	method := "/" + testproto.TestService_ServiceDesc.ServiceName + "/Unary"
+	rpc := wrapRpc(1, method, &testproto.Msg{}, "c0", "s0")
+	select {
+	case conn.ReadChan <- testutil.ReadReturn{Rpc: rpc}:
+	case <-time.After(time.Second):
+		t.Fatal("server did not read the request")
+	}
+	waitTimeout(t, service.started)
+
+	srv.Stop()
+	select {
+	case err := <-serveDone:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("Serve did not return after Stop")
+	}
+
+	// The handler is deliberately blocked. Ignore it while waiting for the
+	// writer to exit so the writer can't receive the reply after finish().
+	// The deferred leak check then verifies that the unary worker also exits.
+	require.NoError(t, goleak.Find(baseline,
+		goleak.IgnoreAnyFunction("github.com/neat-no/goat.(*blockingUnaryServer).Unary")))
+	finish()
+}
+
+type blockingUnaryServer struct {
+	testproto.UnimplementedTestServiceServer
+	started chan struct{}
+	finish  <-chan struct{}
+}
+
+func (s *blockingUnaryServer) Unary(context.Context, *testproto.Msg) (*testproto.Msg, error) {
+	close(s.started)
+	<-s.finish
+	return &testproto.Msg{}, nil
 }
 
 func TestServerStream(t *testing.T) {
