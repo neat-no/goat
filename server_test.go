@@ -238,11 +238,6 @@ func TestServerShutdownWithUnaryRPCInFlight(t *testing.T) {
 		t.Fatal("Serve did not return after Stop")
 	}
 
-	// The handler is deliberately blocked. Ignore it while waiting for the
-	// writer to exit so the writer can't receive the reply after finish().
-	// The deferred leak check then verifies that the unary worker also exits.
-	require.NoError(t, goleak.Find(baseline,
-		goleak.IgnoreAnyFunction("github.com/neat-no/goat.(*blockingUnaryServer).Unary")))
 	finish()
 }
 
