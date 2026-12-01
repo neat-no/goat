@@ -1,6 +1,4 @@
-# yaml
-with-expecter: True
-
+with-expecter: true
 
 packages:
   github.com/neat-no/goat/types:
@@ -12,12 +10,24 @@ packages:
     config:
       dir: "gen/grpc/mocks"
       outpkg: "mocks"
-      include-regex: ".*Interceptor|.*BidiStreamingServer"
+    interfaces:
+      BidiStreamingServer:
+      ServerStreamingClient:
+        config:
+          dir: "gen/testproto/mocks"
+      ServerStreamingServer:
+        config:
+          dir: "gen/testproto/mocks"
+      StreamClientInterceptor:
+      StreamServerInterceptor:
+      UnaryClientInterceptor:
+      UnaryServerInterceptor:
   google.golang.org/grpc/stats:
     config:
       dir: "gen/grpc/stats/mocks"
       outpkg: "mocks"
-      include-regex: ".*Handler"
+    interfaces:
+      Handler:
   github.com/neat-no/goat/gen/testproto:
     config:
       dir: "gen/testproto/mocks"
