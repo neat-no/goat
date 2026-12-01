@@ -3,8 +3,7 @@ method: timestamp
 run: once
 
 vars:
-  MOCKERY: github.com/vektra/mockery/v2@v2.45.0
-  EXHAUSTIVE: github.com/nishanths/exhaustive/cmd/exhaustive@v0.12.0
+  EXHAUSTIVE: github.com/nishanths/exhaustive/cmd/exhaustive@v0.18.0
 
 tasks:
   default:
@@ -26,7 +25,7 @@ tasks:
     vars:
       FLAGS: '{{default "-cover -timeout 30s" .FLAGS}}'
     cmds:
-      - go run {{.EXHAUSTIVE}} -default-signifies-exhaustive ./...
+      - go run {{.EXHAUSTIVE}} -d ./...
       - go test {{.FLAGS}} ./...
 
   build:
@@ -53,19 +52,30 @@ tasks:
       - buf.gen.yaml
       - buf.yaml
       - buf.lock
+      - scripts/bootstrap
       - Taskfile.yml
+    generates:
+      - gen/goatorepo/*.pb.go
+      - gen/testproto/*.pb.go
 
   gen-mocks:
+    method: checksum
     deps: [gen-proto]
     cmds:
       - .bin/mockery --log-level=warn
-      - touch gen/mockery.stamp
     sources:
-      - "internal/*/*.go"
-      - "goat.go"
-      - ".mockery.yml"
+      - types/*.go
+      - gen/goatorepo/*.go
+      - gen/testproto/*.go
+      - .mockery.yaml
+      - scripts/bootstrap
+      - go.mod
+      - go.sum
     generates:
-      - gen/mocks/**/*.go
+      - gen/mocks/*.go
+      - gen/grpc/mocks/*.go
+      - gen/grpc/stats/mocks/*.go
+      - gen/testproto/mocks/*.go
 
   install-deps:
     cmds:
